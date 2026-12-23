@@ -7,8 +7,8 @@ Stdlib only: `jq` may not be available and hook commands default to
 Git Bash on Windows, so the usual shell recipe does not work here.
 
 mypy is deliberately not run here. Single-file mypy re-analyses imports and
-reports misleading errors mid-edit; type checking belongs in the round's verify step, where
-the tree is whole.
+reports misleading errors mid-edit; it runs with the other checks once the change
+is done.
 """
 
 from __future__ import annotations
@@ -103,7 +103,7 @@ def main() -> None:
 
     ruff = find_ruff(project_dir)
     if ruff is None:
-        sys.exit(0)  # no venv yet; the stop gate will say so
+        sys.exit(0)  # no venv yet; CI runs Ruff on the pull request
 
     try:
         # Fix first, then format: fixes (e.g. removing an unused import) leave

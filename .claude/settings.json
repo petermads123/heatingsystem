@@ -1,28 +1,5 @@
 {
   "hooks": {
-    "SessionStart": [
-      {
-        "hooks": [
-          {
-            "type": "command",
-            "command": "\"$(for p in python3 python; do \"$p\" -c '' </dev/null >/dev/null 2>&1 && command -v \"$p\" && break; done || echo python3)\" \"$CLAUDE_PROJECT_DIR/.claude/hooks/session_brief.py\"",
-            "timeout": 30
-          }
-        ]
-      }
-    ],
-    "PreToolUse": [
-      {
-        "matcher": "Bash|PowerShell",
-        "hooks": [
-          {
-            "type": "command",
-            "command": "\"$(for p in python3 python; do \"$p\" -c '' </dev/null >/dev/null 2>&1 && command -v \"$p\" && break; done || echo python3)\" \"$CLAUDE_PROJECT_DIR/.claude/hooks/guard_git.py\"",
-            "timeout": 30
-          }
-        ]
-      }
-    ],
     "PostToolUse": [
       {
         "matcher": "Write|Edit",
@@ -43,12 +20,6 @@
       "Bash(pytest:*)",
       "Bash(python -m:*)",
       "Bash(python3 -m:*)",
-      "Bash(python .claude/hooks/check_sync.py:*)",
-      "Bash(python3 .claude/hooks/check_sync.py:*)",
-      "Bash(python .claude/hooks/dev_state.py:*)",
-      "Bash(python3 .claude/hooks/dev_state.py:*)",
-      "Bash(python .claude/hooks/select_tests.py:*)",
-      "Bash(python3 .claude/hooks/select_tests.py:*)",
       "Bash(gh pr create:*)",
       "Bash(gh pr view:*)",
       "Bash(gh pr list:*)",
@@ -75,9 +46,6 @@
       "PowerShell(mypy:*)",
       "PowerShell(pytest:*)",
       "PowerShell(python -m:*)",
-      "PowerShell(python .claude/hooks/check_sync.py:*)",
-      "PowerShell(python .claude/hooks/dev_state.py:*)",
-      "PowerShell(python .claude/hooks/select_tests.py:*)",
       "PowerShell(gh pr create:*)",
       "PowerShell(gh pr view:*)",
       "PowerShell(gh pr list:*)",

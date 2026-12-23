@@ -1,7 +1,23 @@
 # Devlog
 
-One entry per version, newest first: what changed, then the files it touched. `/finish`
-writes each entry in the commit that opens the pull request.
+One short entry per version, newest first: what changed and why. `/ship` adds it when a change
+raises the version.
+
+## 1.1.5 — 2026-12-23
+
+A lean Claude setup in place of the feature pipeline. `/feature`, `/fix`, `/round` and `/finish`,
+their three workflows, 15 of the 17 agents and six of the seven hooks are gone. What is left is
+a short `CLAUDE.md`, the Python conventions, two skills (`/ship` and `testing`), two agents
+(`test-writer` and `test-runner`) and Ruff on edit. Claude now designs and builds a change itself
+and writes few tests. The package itself is unchanged.
+
+- `STRUCTURE.md` is removed: the docstrings hold the signatures and contracts.
+- `development/` is removed. The plan files are in git at `24bdf13`, and what is still open is in
+  `DEVELOPMENT.md`.
+- The local guard against commits to `main` is removed: the `main_protect` ruleset refuses a
+  direct push.
+- The version is no longer repeated in `README.md`, and from here on only a change to the package
+  raises it.
 
 ## 1.1.4 — 2026-11-20
 

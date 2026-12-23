@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "heatingsystem"
-version = "1.1.4"
+version = "1.1.5"
 description = "Heating system models."
 authors = [
   { name = "Peter Mads Pedersen", email = "petermads123@hotmail.com" }
@@ -18,8 +18,8 @@ dependencies = ["numpy>=2", "scipy>=1.14,<2"]
 # Optional groups (e.g. dev dependencies)
 [project.optional-dependencies]
 # Pinned to a minor series rather than left open. A Ruff release added
-# formatting of Python inside Markdown code blocks and turned the gate red on
-# prose nobody had edited; an unpinned linter makes the stop gate fail for
+# formatting of Python inside Markdown code blocks and turned CI red on
+# prose nobody had edited; an unpinned linter makes the checks fail for
 # reasons unrelated to the change in front of it. Widen deliberately, not by
 # accident.
 dev = [
@@ -55,8 +55,6 @@ ignore = ["E501", "N806", "N803"]
 "__init__.py" = ["F401"]
 # D100/D103: tests do not need module or function docstrings.
 "tests/**" = ["D100", "D103"]
-# A fix's reproduction lives in its diagnosis folder until the fix round moves it into tests/.
-"development/**/test_*.py" = ["D100", "D103"]
 
 [tool.ruff.lint.pydocstyle]
 convention = "google"
@@ -64,23 +62,17 @@ convention = "google"
 # --- Pytest Configuration ---
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-# -p pytest_progress: the plugin in .claude/hooks/ that writes a run's live progress to
-# .pytest_cache/progress.json, which the feature-band mod draws as a bar.
-addopts = "-v -p pytest_progress"
+addopts = "-q"
 # Import the package from src/, so `pytest` works on a fresh clone before
-# `pip install -e ".[dev]"` has been run. The hooks are added for the same
-# reason they can import each other at runtime: Python puts a script's own
-# directory on sys.path, and the suite needs the same names to resolve.
-pythonpath = ["src", ".claude/hooks"]
+# `pip install -e ".[dev]"` has been run.
+pythonpath = ["src"]
 
 # --- Mypy configuration ---
 [tool.mypy]
 # Named explicitly because mypy does not respect .gitignore and would otherwise
 # descend into .venv. Directories rather than package names, so renaming the
-# package needs no change here. The hooks are included because they are real
-# annotated modules whose signatures STRUCTURE.md documents, so they should be
-# held to the same standard as the package. test.py is the root simulation
-# script; it is not installable but is held to the same standard.
+# package needs no change here. The Ruff hook and test.py, the root simulation
+# script, are not installable but are held to the same standard.
 files = ["src", "tests", ".claude/hooks", "test.py"]
 ignore_missing_imports = true
 follow_untyped_imports = true

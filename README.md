@@ -4,8 +4,6 @@ This repo is for implementing various heating system models. The first is `PICon
 a discrete-time PI controller for radiator and floor-heating actuators, driven from
 Home Assistant / AppDaemon on a fixed polling interval.
 
-**Version:** 1.1.4
-
 ## Packages
 
 | Package | Main entry points |
@@ -263,7 +261,7 @@ only works once you have run `pip install -e ".[dev]"`. `pytest` is unaffected �
 `pythonpath` in `pyproject.toml` points it at `src`.
 
 New models go in their own subpackage under `src/heatingsystem/` and are re-exported from
-`src/heatingsystem/__init__.py`. `STRUCTURE.md` maps what lives where.
+`src/heatingsystem/__init__.py`.
 
 ## Development
 
@@ -338,51 +336,21 @@ Prerequisites) is all that is required.
 
 ## Working with Claude Code
 
-This repo ships a Claude Code configuration under `.claude/`, plus `CLAUDE.md` (the routing
-map, loaded every session) and `STRUCTURE.md` (every module and public signature, imported by
-`CLAUDE.md`). The pipeline is the one from `petermads123/template`.
+Ask for a change in plain words. `CLAUDE.md` holds the general rules, and `.claude/` the rest:
 
-Ask for a feature in plain words, or `/feature <what to build>`; report a bug the same way,
-or `/fix <symptom>`. Claude routes it and says which route in one line.
+| What | Does |
+|---|---|
+| `/ship` | takes a finished change to a pull request with green CI: documents, version, checks |
+| `testing` skill | what to test and how much |
+| `test-writer`, `test-runner` agents | write the tests a change needs, and run the checks |
+| `rules/python.md` | the coding conventions, loaded when a `.py` file is opened |
+| `hooks/lint_py.py` | runs Ruff on every `.py` file Claude edits |
 
-| Stage | Skill | What happens | Waits for you |
-|---|---|---|---|
-| Concept | `/feature` | The concept, the branch name and the version bump are agreed; repo scouts investigate in the background; `BRIEF.md` splits the work into rounds | the concept and the rounds |
-| Diagnosis (a bug) | `/fix` | The symptom reproduced as a failing test, causes hunted from three angles, one root cause proven and criticised | the cause, the scope and the bump |
-| Each round | `/round` | Conceptualize, plan, implement, verify with parallel reviewers, four test designers, write and run the tests, three concept checkers, merge into the feature branch | only a question the round cannot answer |
-| Finish | `/finish` | Whole-feature check, extras, the version, `STRUCTURE.md`, `README.md` and `DEVLOG.md` written, the pull request opened | only a critical extra |
+CI (`.github/workflows/check.yml`) runs the four checks above on every pull request and push to
+`main`. The `main_protect` ruleset on GitHub keeps `main` to pull requests only, and Claude never
+merges without being told to. Every version is recorded in `DEVLOG.md`.
 
-State lives under `development/<branch>/` (`BRIEF.md`, `brief.json`, one `r<n>-<slug>/`
-folder per round) and is committed after every step, so a session can be closed and resumed.
-`development/README.md` documents the JSON files; the older numbered `NN-*.md` plan files
-there are the history of the previous pipeline.
-
-Claude never merges on its own judgment or on an approval alone: a pull request reaches
-`main` because you pressed the button or told Claude to merge it. Every version is recorded
-in `DEVLOG.md`.
-
-### Hooks and CI
-
-- **Session start** — reports a feature in flight and the skill that resumes it.
-- **Before any shell command** — refuses a `git commit` or `git push` that would land on `main`.
-- **After every `.py` write** — Ruff formats and auto-fixes the file.
-- **CI** (`.github/workflows/check.yml`) — on every pull request and push to `main`, runs the
-  four checks above and `python .claude/hooks/check_sync.py`, which checks that the version,
-  `README.md`, `DEVLOG.md` and `STRUCTURE.md` agree with each other and the code.
-
-Hooks are read at session start, so a change under `.claude/hooks/` or to
-`.claude/settings.json` needs a Claude Code restart, and the first session asks for
-workspace trust. The hooks run the first of `python3` or `python` that actually starts, so
-the Windows Store alias stub is skipped.
-
-### Branch protection
-
-`main` is protected by the `main_protect` ruleset: no deletion or force-push, and changes
-arrive by pull request. To require CI as well, import
-`.claude/skills/setup/main_protect.solo.json` (or `.collab.json`) from `petermads123/template`:
-delete the current ruleset, then *Settings → Rules → Rulesets → New ruleset → Import a ruleset*.
-
-### Troubleshooting
+## Troubleshooting
 
 `Activate.ps1 cannot be loaded because running scripts is disabled` — allow local scripts
 for your user:

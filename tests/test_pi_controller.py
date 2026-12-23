@@ -1082,8 +1082,7 @@ def test_fixed_output_set_and_cleared_while_saturated() -> None:
 
 # ===========================================================================
 # Round 2 — attribute surface: kp/ki/setpoint/mode as validating properties,
-# pi_output, OUTPUT_MIN/OUTPUT_MAX re-exported (development/feat/fixed-output/
-# 02-attribute-surface.md)
+# pi_output, OUTPUT_MIN/OUTPUT_MAX re-exported
 # ===========================================================================
 
 # ---------------------------------------------------------------------------
