@@ -1,30 +1,37 @@
 # Working in this repo
 
-`heatingsystem` is a Python (>= 3.13) package of heating-system models, used as
-`import heatingsystem as hs` and driven from Home Assistant / AppDaemon on a fixed 5-minute
-poll.
+`heatingsystem` is a Python (>= 3.13) package that decides how far every heat source in a house
+opens. It is imported by an AppDaemon app in Home Assistant, which reads the sensors, keeps the
+time and sends the commands. `README.md` explains what it does and how it is used.
 
 | Path | Holds |
 |---|---|
-| `src/heatingsystem/pi_controller/` | `PIController`: discrete-time PI with anti-windup, composes a `Modulator` |
-| `src/heatingsystem/modulator/` | `Modulator`, `HeatingMode`: demand to actuator command, duty-cycle window, fixed-output hold |
-| `src/heatingsystem/allocator/` | `SectionAllocator`, `Room`: one PI per room, on/off sections allocated by least squares |
-| `src/heatingsystem/_validation.py` | the numeric checks every setting goes through |
-| `tests/` | the pytest suite: one `test_<module>.py` per module, and `test_package.py` for the exports and the showcases |
-| `test.py` | a matplotlib simulation of the controller, not a test |
+| `src/heatingsystem/house.py` | the house as data, the ranges of its numbers, `find_problems` |
+| `src/heatingsystem/pi.py` | the PI controller of a room |
+| `src/heatingsystem/price.py` | the price ratio and the account of moved heat |
+| `src/heatingsystem/allocation.py` | the openings, by least squares |
+| `src/heatingsystem/relays.py` | the look-back window and the choice of relays |
+| `src/heatingsystem/guards.py` | sleep, blocking, the circuit pump, relief |
+| `src/heatingsystem/control.py` | `HeatingControl`: readings in, commands out, the order of precedence |
+| `src/heatingsystem/_validation.py` | the number checks |
+| `examples/simulate.py` | an invented house to try settings on |
+| `tests/` | one `test_<module>.py` per module |
 
-A new model gets its own subpackage, re-exported from `src/heatingsystem/__init__.py`. The
-docstrings are the contract: read them before changing behaviour, and change them with it.
-`README.md` shows how each model is used, `DEVELOPMENT.md` lists what is still open.
+Everything public is re-exported from `src/heatingsystem/__init__.py`. The docstrings are the
+contract: read them before changing behaviour, and change them with it.
 
 ## Design rules
 
-- **The package stays simple.** No timing, no I/O and no Home Assistant in it. Turning sensor
-  states into numbers and deciding when a sensor is dead is the caller's job.
-- **Bad input raises**, through `_validation`, with an error naming the argument and the value.
-  A failed call must leave the running state as it was.
-- **Snapshots are a stored format.** Callers save what `to_dict()` returns and hand it to
-  `from_dict()` later, so a changed key breaks them.
+- **Calculation only.** No clock, no I/O and no Home Assistant. Time comes in as seconds since the
+  update before.
+- **Units.** Shares are 0 to 1, temperatures °C, gains per °C and per hour, `Settings` in seconds.
+- **The integral term is in the unit of the wish**, and grows with the time that has passed, so
+  neither a new gain nor another step length makes it jump.
+- **The limits on open relays are pressures, not guarantees.** That is decided; do not add a rule
+  that forces a relay open or closed.
+- **Mistakes in a house are listed, not raised**, by `find_problems`. Wrong numbers in a call raise,
+  naming the value.
+- **Snapshots are a stored format.** A changed key needs a new `SNAPSHOT_VERSION`.
 
 ## How to work
 
@@ -33,17 +40,16 @@ docstrings are the contract: read them before changing behaviour, and change the
 - **A defect:** find the cause before changing anything. Reproduce it with a failing test, then
   fix the cause, not the symptom.
 - **Branches** are named `type/kebab-case` (`feat/`, `fix/`, `refactor/`, `docs/`, `chore/`). A
-  hosted session that may push only its own branch uses that one. Never commit to `main`;
-  GitHub refuses a direct push.
-- **Tests** follow the `testing` skill: few, and only where they prove something. The
-  `test-writer` agent can write them and the `test-runner` agent runs the checks.
+  hosted session that may push only its own branch uses that one. Never commit to `main`; GitHub
+  refuses a direct push.
+- **Tests** follow the `testing` skill: few, and only where they prove something.
 - **Finish with `/ship`**: README, version, pull request, CI.
 - **Merging is the user's.** Merge only when told to in so many words, and with CI green.
 
 ## Versions
 
-The version is in `pyproject.toml`, with one short entry per version in `DEVLOG.md`. Only a
-change to the package raises it; documentation, tests and Claude's own files do not.
+The version is in `pyproject.toml`, with one short entry per version in `DEVLOG.md`. Only a change
+to the package raises it; documentation, tests and Claude's own files do not.
 
 | Bump | For |
 |---|---|
