@@ -4,84 +4,47 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "heatingsystem"
-version = "1.1.5"
-description = "Heating system models."
+version = "2.0.0"
+description = "Decides how far every heat source in a house opens."
 authors = [
   { name = "Peter Mads Pedersen", email = "petermads123@hotmail.com" }
 ]
 readme = "README.md"
 requires-python = ">=3.13"
-
-# Runtime dependencies
 dependencies = ["numpy>=2", "scipy>=1.14,<2"]
 
-# Optional groups (e.g. dev dependencies)
 [project.optional-dependencies]
-# Pinned to a minor series rather than left open. A Ruff release added
-# formatting of Python inside Markdown code blocks and turned CI red on
-# prose nobody had edited; an unpinned linter makes the checks fail for
-# reasons unrelated to the change in front of it. Widen deliberately, not by
-# accident.
+# Ruff and mypy are held to a minor series, so a new release cannot turn CI red
+# on code nobody touched.
 dev = [
   "pytest>=9.1,<10",
   "ruff>=0.16,<0.17",
   "mypy>=2.3,<3",
 ]
-# The root simulation script (test.py) draws with matplotlib. It is not part of
-# the package, so the dependency is optional and installed on request.
-sim = [
-  "matplotlib",
-]
 
 [tool.setuptools.packages.find]
-# src layout: everything installable lives under src/, so nothing else in the
-# repo can be picked up as a package by accident. Renaming the package folder
-# needs no change here.
 where = ["src"]
 
-# --- Ruff Configuration ---
 [tool.ruff]
 line-length = 88
 
 [tool.ruff.lint]
 select = ["E", "W", "I", "F", "B", "ANN", "D", "UP", "TID", "N", "SIM", "ARG", "ERA", "DTZ"]
-# E501: line length is the formatter's job.
-# N806/N803: allow non-lowercase names for math-style variables and arguments
-# (Kp, Ki, dt).
-ignore = ["E501", "N806", "N803"]
+ignore = ["E501"] # the formatter owns the line length
 
 [tool.ruff.lint.per-file-ignores]
-# F401: __init__.py re-exports are not unused imports.
-"__init__.py" = ["F401"]
-# D100/D103: tests do not need module or function docstrings.
 "tests/**" = ["D100", "D103"]
 
 [tool.ruff.lint.pydocstyle]
 convention = "google"
 
-# --- Pytest Configuration ---
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = "-q"
-# Import the package from src/, so `pytest` works on a fresh clone before
-# `pip install -e ".[dev]"` has been run.
-pythonpath = ["src"]
+pythonpath = ["src", "examples"]
 
-# --- Mypy configuration ---
 [tool.mypy]
-# Named explicitly because mypy does not respect .gitignore and would otherwise
-# descend into .venv. Directories rather than package names, so renaming the
-# package needs no change here. The Ruff hook and test.py, the root simulation
-# script, are not installable but are held to the same standard.
-files = ["src", "tests", ".claude/hooks", "test.py"]
+files = ["src", "tests", "examples", ".claude/hooks"]
+mypy_path = ["src", "examples"]
+strict = true
 ignore_missing_imports = true
-follow_untyped_imports = true
-# Strictness: enforce fully-typed code (the "100% mypy compliant" rule).
-disallow_untyped_defs = true
-disallow_incomplete_defs = true
-check_untyped_defs = true
-warn_return_any = true
-warn_unused_ignores = true
-warn_redundant_casts = true
-warn_unused_configs = true
-no_implicit_optional = true
