@@ -10,7 +10,7 @@ poll.
 | `src/heatingsystem/modulator/` | `Modulator`, `HeatingMode`: demand to actuator command, duty-cycle window, fixed-output hold |
 | `src/heatingsystem/allocator/` | `SectionAllocator`, `Room`: one PI per room, on/off sections allocated by least squares |
 | `src/heatingsystem/_validation.py` | the numeric checks every setting goes through |
-| `tests/` | the pytest suite, one `test_<module>.py` per module |
+| `tests/` | the pytest suite: one `test_<module>.py` per module, and `test_package.py` for the exports and the showcases |
 | `test.py` | a matplotlib simulation of the controller, not a test |
 
 A new model gets its own subpackage, re-exported from `src/heatingsystem/__init__.py`. The

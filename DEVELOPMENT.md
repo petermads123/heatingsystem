@@ -42,8 +42,3 @@ them with `git ls-tree -r --name-only 24bdf13 development` and read one with
   literals, and add a restart: snapshot mid-hold, rebuild with `from_dict`, and overlay a fresh
   controller's trajectory. All three change the same two signatures, so do them together.
 - Move the room's first-order thermal model into the package as its own model.
-
-## Tests
-
-- Regroup `tests/test_pi_controller.py` by subject instead of by round, and collapse the
-  validation matrices that are repeated across the test files.
