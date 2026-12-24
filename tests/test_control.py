@@ -1,5 +1,6 @@
 import json
 from dataclasses import replace
+from typing import Any
 
 import pytest
 
@@ -19,8 +20,8 @@ from heatingsystem import (
     Source,
     SourceKind,
     SourceReading,
-    allocation,
     control,
+    planning,
 )
 
 FLOOR, RADIATOR = HeatingType.FLOOR, HeatingType.RADIATOR
@@ -78,10 +79,26 @@ def test_a_step_gives_every_source_its_command() -> None:
 
     # kp * 1 °C + ki * 1 °C * 0.25 h
     assert result.rooms["bedroom"].wish == pytest.approx(0.205)
-    assert result.sources["east"].value == pytest.approx(0.2, abs=0.011)
+    # The valve starts to glide from 0 towards the wish.
+    assert 0.0 < (result.sources["east"].value or 0.0) < 0.205
     assert result.sources["r1"].value in (0.0, 1.0)
     assert result.sources["thermostat"].value == 19.0
     assert {source.reason for source in result.sources.values()} == {Reason.AUTO}
+
+
+def test_the_result_tells_what_was_given_and_what_is_planned() -> None:
+    heating = HeatingControl(HOUSE)
+    for _ in range(8):
+        result = heating.update(look(), STEP, step=True)
+
+    relay, room = result.sources["r1"], result.rooms["kitchen"]
+    # One of the two relays has been on for two hours, which is half of the heat.
+    assert room.delivered == pytest.approx(0.5)
+    assert relay.share == 1.0
+    assert (len(relay.plan), result.slot_hours) == (32, 0.25)
+    assert relay.plan[0] == relay.value
+    assert room.planned is not None
+    assert room.reached == pytest.approx((0.5 * 2 + room.planned * 8) / 10)
 
 
 def test_nothing_is_decided_between_the_steps() -> None:
@@ -142,6 +159,7 @@ def test_a_still_producer_pauses_what_it_feeds() -> None:
     heating = HeatingControl(HOUSE)
     before = heating.update(look(), STEP, step=True)
     share = before.sources["r1"].share
+    assert share == 1.0
 
     heating.update(look(producer=STILL), 5.0)
     heating.update(look(producer=STILL), 120.0)
@@ -248,7 +266,7 @@ def test_the_circuit_pump_follows_the_relays() -> None:
     assert (first.pumps["box"], second.pumps["box"]) == (False, True)
 
 
-def test_everything_closes_after_three_failed_allocations(
+def test_everything_closes_after_three_failed_plans(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     heating = HeatingControl(HOUSE)
@@ -257,12 +275,12 @@ def test_everything_closes_after_three_failed_allocations(
     def fail(*_args: object) -> dict[str, float]:
         raise ArithmeticError("no answer")
 
-    monkeypatch.setattr(control, "allocate", fail)
+    monkeypatch.setattr(control, "make_plan", fail)
     results = [heating.update(look(), STEP, step=True) for _ in range(3)]
-    monkeypatch.setattr(control, "allocate", allocation.allocate)
+    monkeypatch.setattr(control, "make_plan", planning.make_plan)
     after = heating.update(look(), STEP, step=True)
 
-    assert results[1].sources["east"] == before.sources["east"]
+    assert results[1].sources["east"].value == before.sources["east"].value
     assert results[2].sources["east"].reason is Reason.FAULT
     assert results[2].sources["east"].value == 0.0
     assert results[2].error == "no answer"
@@ -279,6 +297,22 @@ def test_a_restored_control_goes_on_where_it_was() -> None:
     second.restore(stored)
 
     assert second.update(look(), STEP, step=True) == first.update(look(), STEP, True)
+
+
+def test_what_version_1_remembered_is_not_lost() -> None:
+    first = HeatingControl(HOUSE)
+    first.update(look(), STEP, step=True)
+    stored: dict[str, Any] = {**first.to_dict(), "version": 1}
+    for room in stored["rooms"].values():
+        del room["planned"], room["reached"]
+    for source in stored["sources"].values():
+        del source["plan"], source["open_seconds"]
+
+    second = HeatingControl(HOUSE)
+    second.restore(stored)
+
+    kitchen = second.update(look(), 5.0).rooms["kitchen"]
+    assert kitchen.i_term == first.update(look(), 5.0).rooms["kitchen"].i_term > 0
 
 
 def test_a_changed_house_keeps_what_is_not_changed() -> None:

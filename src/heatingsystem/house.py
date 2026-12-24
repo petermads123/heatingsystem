@@ -49,16 +49,14 @@ class TypeSettings:
     """The time scales and price weights of one heating type.
 
     Attributes:
-        hours_ahead: How many hours of prices the current price is compared with.
-        payback_hours: Within how many hours heat that was moved is paid back.
-        window_hours: How many hours an on/off source looks back.
+        hours_ahead: How many hours ahead the heat is planned.
+        hours_back: How many hours of heat already given count together with the plan.
         price_weights: How the power used by heat started now spreads over this price slot
             and the following ones. The weights sum to 1.
     """
 
     hours_ahead: float = 8.0
-    payback_hours: float = 8.0
-    window_hours: float = 8.0
+    hours_back: float = 8.0
     price_weights: tuple[float, ...] = (0.5, 0.5)
 
 
@@ -70,8 +68,8 @@ def default_types() -> dict[HeatingType, TypeSettings]:
     """
     return {
         HeatingType.FLOOR: TypeSettings(),
-        HeatingType.RADIATOR: TypeSettings(3.0, 3.0, 3.0),
-        HeatingType.ELECTRIC_FLOOR: TypeSettings(4.0, 4.0, 2.0, (1.0,)),
+        HeatingType.RADIATOR: TypeSettings(3.0, 1.0),
+        HeatingType.ELECTRIC_FLOOR: TypeSettings(4.0, 2.0, (1.0,)),
     }
 
 
@@ -83,7 +81,7 @@ class Circuit:
         id: The circuit's name in the data.
         heating_type: What the circuit heats with.
         role: What the circuit does for the producer.
-        max_open: How many of its on/off sources may be open before the allocation
+        max_open: How many of its on/off sources may be open before the plan
             pushes back, or None for no limit.
         has_pump: Whether the circuit has a circulation pump of its own.
         pump_start_delay: Seconds from the first source opens to the pump starts, so the
@@ -126,11 +124,9 @@ class Room:
             in total; when it is less, the rest comes from somewhere else.
         kp: Proportional gain per °C.
         ki: Integral gain per °C per hour.
-        priority: The room's weight when rooms share a source.
-        evenness: How strongly the room's sources are pulled towards the same opening.
-        price_strength: How far the wish moves when heat costs twice the average. 0 turns
-            the price off for the room.
-        comfort_band: °C from the setpoint where the price can move nothing any more.
+        priority: The weight of the room's wish against the other rooms and the price.
+        evenness: How strongly the room's sources are pulled towards the same number of open
+            hours.
         safety_band: °C from the setpoint that lets a sleeping room's valves be corrected.
         deadband: The smallest change a valve is moved for.
     """
@@ -141,9 +137,7 @@ class Room:
     kp: float = 0.2
     ki: float = 0.005
     priority: float = 1.0
-    evenness: float = 0.1
-    price_strength: float = 1.0
-    comfort_band: float = 0.5
+    evenness: float = 0.05
     safety_band: float = 1.5
     deadband: float = 0.0
 
@@ -156,18 +150,19 @@ class Settings:
         step: The time between two steps of the control.
         hold_rate: The speed of the integral term while a room is held off its wish.
         hold_threshold: How far off its wish a room must be to count as held.
-        room_weight: How strongly a room's relays take turns.
-        circuit_weight: How strongly a circuit's relays take turns.
+        price_weight: How much the price counts in the plan, for all rooms together. 0 turns
+            it off.
+        switch_weight: What it costs in the plan that a relay switches or a valve moves.
         min_open: How many taker relays should be open.
         min_open_per_circuit: Whether `min_open` holds in each taker circuit rather than for
             all of them together.
-        min_open_weight: The pressure towards `min_open` in the allocation.
+        min_open_weight: The pressure towards `min_open` in the plan.
         max_open_weight: The pressure against more open than a circuit's `max_open`.
         block_after: How long the producer's pump stands still before sources are closed.
         release_after: How long the pump runs again before they are let go.
         missing_after: How many steps without a temperature before a room counts as
             unmeasured.
-        failures_allowed: How many allocations in a row may fail before everything on
+        failures_allowed: How many plans in a row may fail before everything on
             automatic closes.
         closed_setpoint: The setpoint in °C a thermostat gets to stay closed.
         relief_enabled: Whether the relief circuits open when no taker does.
@@ -181,12 +176,12 @@ class Settings:
     step: float = 900.0
     hold_rate: float = 0.25
     hold_threshold: float = 0.05
-    room_weight: float = 4.0
-    circuit_weight: float = 1.0
+    price_weight: float = 8.0
+    switch_weight: float = 0.1
     min_open: int = 1
     min_open_per_circuit: bool = False
-    min_open_weight: float = 0.5
-    max_open_weight: float = 0.5
+    min_open_weight: float = 0.2
+    max_open_weight: float = 0.2
     block_after: float = 120.0
     release_after: float = 5.0
     missing_after: int = 3
@@ -247,9 +242,8 @@ MAX_PRICE_WEIGHTS = 8
 
 RANGES: Mapping[str, Mapping[str, tuple[float, float]]] = {
     "type": {
-        "hours_ahead": (1, 24),
-        "payback_hours": (1, 24),
-        "window_hours": (1, 24),
+        "hours_ahead": (1, 12),
+        "hours_back": (0, 24),
     },
     "circuit": {
         "max_open": (1, 20),
@@ -261,8 +255,6 @@ RANGES: Mapping[str, Mapping[str, tuple[float, float]]] = {
         "ki": (0, 1),
         "priority": (0.01, 1),
         "evenness": (0, 1),
-        "price_strength": (0, 2),
-        "comfort_band": (0, 3),
         "safety_band": (0, 5),
         "deadband": (0, 0.2),
     },
@@ -270,8 +262,8 @@ RANGES: Mapping[str, Mapping[str, tuple[float, float]]] = {
         "step": (60, 3600),
         "hold_rate": (0, 1),
         "hold_threshold": (0.01, 0.5),
-        "room_weight": (0, 10),
-        "circuit_weight": (0, 10),
+        "price_weight": (0, 50),
+        "switch_weight": (0, 1),
         "min_open": (1, 20),
         "min_open_weight": (0, 1),
         "max_open_weight": (0, 1),
