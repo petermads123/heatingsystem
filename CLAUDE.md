@@ -8,9 +8,9 @@ time and sends the commands. `README.md` explains what it does and how it is use
 |---|---|
 | `src/heatingsystem/house.py` | the house as data, the ranges of its numbers, `find_problems` |
 | `src/heatingsystem/pi.py` | the PI controller of a room |
-| `src/heatingsystem/price.py` | the price ratio and the account of moved heat |
-| `src/heatingsystem/allocation.py` | the openings, by least squares |
-| `src/heatingsystem/relays.py` | the look-back window and the choice of relays |
+| `src/heatingsystem/price.py` | what heat costs in each slot ahead |
+| `src/heatingsystem/lookback.py` | how far open a source has been in the latest hours |
+| `src/heatingsystem/planning.py` | the plan for the hours ahead: the sum, its solver, the relays |
 | `src/heatingsystem/guards.py` | sleep, blocking, the circuit pump, relief |
 | `src/heatingsystem/control.py` | `HeatingControl`: readings in, commands out, the order of precedence |
 | `src/heatingsystem/_validation.py` | the number checks |
@@ -29,6 +29,8 @@ contract: read them before changing behaviour, and change them with it.
   neither a new gain nor another step length makes it jump.
 - **The limits on open relays are pressures, not guarantees.** That is decided; do not add a rule
   that forces a relay open or closed.
+- **The price never gives heat.** The cheapest slot costs 0, so a room that asks for nothing gets
+  nothing.
 - **Mistakes in a house are listed, not raised**, by `find_problems`. Wrong numbers in a call raise,
   naming the value.
 - **Snapshots are a stored format.** A changed key needs a new `SNAPSHOT_VERSION`.

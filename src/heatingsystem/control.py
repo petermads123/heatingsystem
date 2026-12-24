@@ -3,7 +3,7 @@
 `HeatingControl.update` is called often, every few seconds, with what the house looks like and
 the time since the call before. It keeps the guards up to date and returns what every source
 and pump should do. With ``step=True``, once every `Settings.step`, it also takes a step of
-the control: the PI controllers, the price, the allocation and the choice of relays.
+the control: the PI controllers and a new plan for the hours ahead.
 
 It holds no clock, reads no sensor and sends nothing. That is the caller's job.
 """
@@ -14,7 +14,6 @@ from enum import StrEnum
 from typing import Any
 
 from heatingsystem._validation import between, clamp
-from heatingsystem.allocation import Demand, Group, allocate, heat_from
 from heatingsystem.guards import (
     Blocking,
     CircuitPump,
@@ -32,11 +31,24 @@ from heatingsystem.house import (
     SourceKind,
     find_problems,
 )
+from heatingsystem.lookback import LookBack
 from heatingsystem.pi import PIController
-from heatingsystem.price import PriceAccount, price_ratio
-from heatingsystem.relays import LookBack, choose_relays
+from heatingsystem.planning import (
+    Group,
+    PlannedRoom,
+    PlannedSource,
+    heat_from,
+    make_plan,
+)
+from heatingsystem.price import heat_costs
 
-SNAPSHOT_VERSION = 1
+SNAPSHOT_VERSION = 2
+READABLE_VERSIONS = (1, 2)
+"""The snapshots `HeatingControl.restore` takes. Version 1 had no plan in it."""
+
+LEAST_SLOT = 900.0
+"""The shortest slot of the plan in seconds. A longer step gives a longer slot."""
+
 SLEEP_CORRECTION_HOURS = 1.0
 """The least time between two corrections of a sleeping room's valves."""
 
@@ -146,22 +158,25 @@ class RoomResult:
         p_term: The proportional term, or None when the room is not regulated.
         i_term: The integral term.
         wish: The wish from the PI controller, or None when the room is not regulated.
-        ratio: What heat costs now compared with the coming hours, or None.
-        shifted: The wish after the price, or None when the room is not regulated.
-        account: The heat moved, in hours of full heat; above 0 when taken ahead.
-        heat: What the openings give the room, or None when it is not regulated.
-        delivered: What the room has had: the relays over their window and the valves now.
+        delivered: The heat the room has had in the hours its type looks back, or None when
+            nothing is remembered.
+        planned: The heat it gets in the hours ahead, or None when it is not regulated.
+        reached: The heat of all those hours together, which the plan holds against the wish,
+            or None when the room is not regulated.
+        hours_back: How many hours `delivered` holds. Fewer than its type looks back until
+            that much is remembered.
+        hours_ahead: How many hours `planned` holds.
     """
 
     reason: Reason
     p_term: float | None
     i_term: float
     wish: float | None
-    ratio: float | None
-    shifted: float | None
-    account: float
-    heat: float | None
     delivered: float | None
+    planned: float | None
+    reached: float | None
+    hours_back: float
+    hours_ahead: float
 
 
 @dataclass(frozen=True, slots=True)
@@ -172,15 +187,17 @@ class SourceResult:
         value: The command: 0 or 1 for an on/off source, the opening from 0 to 1 for a
             modulating one, the setpoint in °C for a thermostat. None means that the source
             regulates itself.
-        opening: The opening from the allocation, or None for a thermostat.
-        share: The share of its window an on/off source has been on, or None.
         reason: What decided the command.
+        share: How far open it has been in the hours its type looks back, or None when
+            nothing is remembered.
+        plan: Its opening in each slot ahead, the current one first. Empty when it is not
+            planned.
     """
 
     value: float | None
-    opening: float | None
-    share: float | None
     reason: Reason
+    share: float | None = None
+    plan: tuple[float, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -194,7 +211,8 @@ class Result:
             not known.
         blocked: Whether the hydronic sources are blocked by a still producer pump.
         relief: Where the relief is.
-        failures: How many allocations in a row have failed.
+        slot_hours: The length of a slot in the plans, in hours.
+        failures: How many plans in a row have failed.
         error: Why the latest one failed, empty when it did not.
     """
 
@@ -203,6 +221,7 @@ class Result:
     pumps: Mapping[str, bool | None]
     blocked: bool
     relief: ReliefPhase
+    slot_hours: float
     failures: int
     error: str
 
@@ -212,82 +231,74 @@ class _RoomState:
 
     def __init__(self, room: Room) -> None:
         self.pi = PIController(room.kp, room.ki)
-        self.account = PriceAccount()
         self.lock = SleepLock()
         self.missing = 0
         self.seconds = 0.0
         self.setpoint: float | None = None
         self.wish: float | None = None
-        self.shifted: float | None = None
-        self.heat: float | None = None
-        self.ratio: float | None = None
+        self.planned: float | None = None
+        self.reached: float | None = None
 
     def forget_step(self) -> None:
         """Drop the results of the latest step, for a room that is not regulated."""
-        self.wish = self.shifted = self.heat = self.ratio = None
-        self.pi.p_term = None
+        self.wish = self.planned = self.reached = self.pi.p_term = None
 
     def to_dict(self) -> dict[str, Any]:
         """Return the state as JSON-ready data."""
         return {
             "pi": self.pi.to_dict(),
-            "account": self.account.to_dict(),
             "lock": self.lock.to_dict(),
             "missing": self.missing,
             "seconds": self.seconds,
             "setpoint": self.setpoint,
             "wish": self.wish,
-            "shifted": self.shifted,
-            "heat": self.heat,
+            "planned": self.planned,
+            "reached": self.reached,
         }
 
     def restore(self, data: dict[str, Any]) -> None:
         """Take over a stored state."""
         self.pi.restore(data["pi"])
-        self.account.restore(data["account"])
         self.lock.restore(data["lock"])
         self.missing = int(data["missing"])
         self.seconds = float(data["seconds"])
         self.setpoint = data["setpoint"]
         self.wish = data["wish"]
-        self.shifted = data["shifted"]
-        self.heat = data["heat"]
+        self.planned = data.get("planned")
+        self.reached = data.get("reached")
 
 
 class _SourceState:
     """What is remembered about a source."""
 
-    def __init__(self, window_hours: float) -> None:
-        self.look = LookBack(window_hours)
+    def __init__(self, hours_back: float) -> None:
+        self.look = LookBack(hours_back)
         self.opening = 0.0
-        self.position = 0.0
-        self.chosen = False
+        self.plan: tuple[float, ...] = ()
         self.seconds = 0.0
-        self.on_seconds = 0.0
+        self.open_seconds = 0.0
 
     def to_dict(self) -> dict[str, Any]:
         """Return the state as JSON-ready data."""
         return {
             "look": self.look.to_dict(),
             "opening": self.opening,
-            "position": self.position,
-            "chosen": self.chosen,
+            "plan": list(self.plan),
             "seconds": self.seconds,
-            "on_seconds": self.on_seconds,
+            "open_seconds": self.open_seconds,
         }
 
     def restore(self, data: dict[str, Any]) -> None:
         """Take over a stored state."""
         self.look.restore(data["look"])
         self.opening = float(data["opening"])
-        self.position = float(data["position"])
-        self.chosen = bool(data["chosen"])
+        self.plan = tuple(float(opening) for opening in data.get("plan", ()))
         self.seconds = float(data["seconds"])
-        self.on_seconds = float(data["on_seconds"])
+        self.open_seconds = float(data.get("open_seconds", 0.0))
 
 
 class HeatingControl:
-    """Runs a house: one PI controller per room, one allocation for all of them."""
+    """Runs a house: one PI controller per room, one plan for all of them."""
 
     def __init__(self, house: House) -> None:
         """Create a control with nothing remembered.
@@ -334,15 +345,15 @@ class HeatingControl:
         for room in house.rooms:
             self._rooms[room.id].pi.kp = room.kp
             self._rooms[room.id].pi.ki = room.ki
-        windows = {
-            source.id: house.types[self._heating_type(source)].window_hours
+        back = {
+            source.id: house.types[self._heating_type(source)].hours_back
             for source in house.sources
         }
         self._sources = {
             id_: self._sources.get(id_, _SourceState(hours))
-            for id_, hours in windows.items()
+            for id_, hours in back.items()
         }
-        for id_, hours in windows.items():
+        for id_, hours in back.items():
             self._sources[id_].look.resize(hours)
         self._pumps = {
             circuit.id: self._pumps.get(circuit.id, CircuitPump())
@@ -423,6 +434,7 @@ class HeatingControl:
             pumps=pumps,
             blocked=blocked,
             relief=self._relief.phase,
+            slot_hours=self._slot_hours,
             failures=self._failures,
             error=self._error,
         )
@@ -453,9 +465,9 @@ class HeatingControl:
                 What is remembered may then be mixed; start over with a new control.
             KeyError: If something is missing in the data.
         """
-        if data.get("version") != SNAPSHOT_VERSION:
+        if data.get("version") not in READABLE_VERSIONS:
             raise ValueError(
-                f"the snapshot must be version {SNAPSHOT_VERSION}, "
+                f"the snapshot must be version {READABLE_VERSIONS}, "
                 f"got {data.get('version')!r}"
             )
         for id_, room in self._rooms.items():
@@ -471,6 +483,11 @@ class HeatingControl:
         self._relief.restore(data["relief"])
 
     # --- looking things up
+
+    @property
+    def _slot_hours(self) -> float:
+        """The length of a slot in the plan, in hours."""
+        return max(self._house.settings.step, LEAST_SLOT) / 3600
 
     def _heating_type(self, source: Source) -> HeatingType:
         """Return the heating type of a source's circuit."""
@@ -526,10 +543,15 @@ class HeatingControl:
         for source in self._house.sources:
             if blocked and self._heating_type(source).hydronic:
                 continue
+            now = reading.sources.get(source.id, SourceReading())
+            opened = float(bool(now.on))
+            if source.kind is SourceKind.MODULATING:
+                if now.position is None:
+                    continue
+                opened = clamp(now.position)
             state = self._sources[source.id]
             state.seconds += seconds
-            if reading.sources.get(source.id, SourceReading()).on:
-                state.on_seconds += seconds
+            state.open_seconds += opened * seconds
 
     def _watch_sleep(self, reading: Reading) -> None:
         """Lock the valves when somebody falls asleep, and let go when all are up."""
@@ -585,36 +607,25 @@ class HeatingControl:
     # --- the step
 
     def _step(self, reading: Reading) -> None:
-        """Take a step: rooms, price, allocation, relays."""
+        """Take a step: the rooms, and then a new plan."""
         for source in self._house.sources:
             state = self._sources[source.id]
-            if source.kind is SourceKind.ON_OFF and state.seconds > 0:
-                state.look.record(state.seconds / 3600, state.on_seconds / 3600)
-        ratios = {
-            heating_type: price_ratio(
-                reading.prices,
-                reading.slot_hours,
-                settings.price_weights,
-                settings.hours_ahead,
-            )
-            for heating_type, settings in self._house.types.items()
-        }
+            if source.kind is not SourceKind.THERMOSTAT:
+                state.look.record(state.seconds / 3600, state.open_seconds / 3600)
+            state.seconds = state.open_seconds = 0.0
         for room in self._house.rooms:
-            self._step_room(room, reading, ratios[room.heating_type])
-        for source_state in self._sources.values():
-            source_state.seconds = source_state.on_seconds = 0.0
+            self._step_room(room, reading)
         try:
-            self._allocate(reading)
+            self._plan(reading)
         except (ArithmeticError, ValueError) as error:
             self._failures += 1
             self._error = str(error)
         else:
             self._failures = 0
             self._error = ""
-        self._choose(reading)
 
-    def _step_room(self, room: Room, reading: Reading, ratio: float | None) -> None:
-        """Take a step for one room: the PI controller and the price."""
+    def _step_room(self, room: Room, reading: Reading) -> None:
+        """Take a step for one room: its PI controller."""
         state = self._rooms[room.id]
         now = reading.rooms.get(room.id, RoomReading())
         settings = self._house.settings
@@ -634,8 +645,6 @@ class HeatingControl:
         if not self._coverage(room):
             state.forget_step()
             return
-        if state.wish is not None and state.shifted is not None:
-            state.account.settle(state.wish, state.shifted, hours)
         if state.lock.locked:
             setpoint = state.lock.setpoint
             error = (state.setpoint if setpoint is None else setpoint) - now.temperature
@@ -643,41 +652,28 @@ class HeatingControl:
                 error, room.safety_band, hours, SLEEP_CORRECTION_HOURS
             )
             state.wish = state.pi.update(error, hours if due else 0.0)
-            state.shifted = state.wish
-            state.ratio = ratio
             if due:
                 state.lock.correct(state.wish)
             return
         held = (
             state.wish is not None
-            and state.heat is not None
-            and abs(state.heat - state.wish) > settings.hold_threshold
+            and state.reached is not None
+            and abs(state.reached - state.wish) > settings.hold_threshold
         )
         error = state.setpoint - now.temperature
         state.wish = state.pi.update(error, hours, settings.hold_rate if held else 1.0)
-        state.ratio = ratio
-        if room.price_strength <= 0:
-            state.account.balance = 0.0
-        state.shifted = state.account.shift(
-            state.wish,
-            ratio,
-            room.price_strength,
-            self._house.types[room.heating_type].payback_hours,
-            error,
-            room.comfort_band,
-        )
 
     def _regulated(self) -> list[tuple[Room, float]]:
-        """Return the rooms that want something, with their wish after the price."""
+        """Return the rooms that want something, with their wish."""
         regulated = []
         for room in self._house.rooms:
-            shifted = self._rooms[room.id].shifted
-            if shifted is not None:
-                regulated.append((room, shifted))
+            wish = self._rooms[room.id].wish
+            if wish is not None:
+                regulated.append((room, wish))
         return regulated
 
     def _known_openings(self, reading: Reading) -> dict[str, float]:
-        """Return the openings the allocation cannot change."""
+        """Return the openings the plan cannot change."""
         wanted = {id_ for room, _ in self._regulated() for id_ in room.coverage}
         known: dict[str, float] = {}
         for source in self._house.sources:
@@ -701,76 +697,123 @@ class HeatingControl:
                 known[source.id] = 0.0
         return known
 
-    def _allocate(self, reading: Reading) -> None:
-        """Find the opening of every source, and what it gives each room."""
+    def _limits(self, reading: Reading) -> tuple[list[Group], list[Group]]:
+        """Return the groups that should be open enough, and not too open."""
         settings = self._house.settings
-        producer = reading.producer
-        at_least: list[Group] = []
-        if producer is not None and not (producer.online and producer.pump_on is False):
-            groups = [
-                tuple(source.id for source in self._relays(circuit.id))
-                for circuit in self._takers()
-            ]
-            if not settings.min_open_per_circuit:
-                groups = [tuple(id_ for group in groups for id_ in group)]
-            at_least = [
-                Group(group, settings.min_open, settings.min_open_weight)
-                for group in groups
-                if group
-            ]
+        boxes = {
+            circuit.id: tuple(source.id for source in self._relays(circuit.id))
+            for circuit in self._house.circuits
+        }
+        takers = [boxes[circuit.id] for circuit in self._takers()]
+        if not settings.min_open_per_circuit:
+            takers = [tuple(id_ for box in takers for id_ in box)]
+        at_least = [
+            Group(box, settings.min_open, settings.min_open_weight)
+            for box in takers
+            if box and reading.producer is not None
+        ]
         at_most = [
-            Group(
-                tuple(source.id for source in self._relays(circuit.id)),
-                circuit.max_open,
-                settings.max_open_weight,
-            )
+            Group(boxes[circuit.id], circuit.max_open, settings.max_open_weight)
             for circuit in self._house.circuits
             if circuit.max_open is not None
         ]
+        return at_least, at_most
+
+    def _slots(self, room: Room) -> int:
+        """Return how many slots ahead the room's sources are planned."""
+        plans = [len(self._sources[id_].plan) for id_ in self._coverage(room)]
+        return max(plans, default=0)
+
+    def _balance(self, room: Room, wish: float) -> tuple[float, float]:
+        """Return the hours looked back, and the full heat in them above the wish."""
+        coverage = self._coverage(room)
+        total = sum(coverage.values())
+        covered = balance = 0.0
+        for id_, share in coverage.items():
+            look = self._sources[id_].look
+            if look.share is not None:
+                covered += share / total * look.covered
+                balance += share / total * look.covered * (look.share - wish)
+        return covered, balance
+
+    def _plan(self, reading: Reading) -> None:
+        """Plan the hours ahead and take over what it says for now."""
+        settings = self._house.settings
+        slot_hours = self._slot_hours
         regulated = self._regulated()
-        openings = allocate(
-            [
-                Demand(shifted, self._coverage(room), room.priority, room.evenness)
-                for room, shifted in regulated
-            ],
-            self._known_openings(reading),
+        rooms = []
+        for room, wish in regulated:
+            type_ = self._house.types[room.heating_type]
+            costs = heat_costs(
+                reading.prices,
+                reading.slot_hours,
+                type_.price_weights,
+                max(1, round(type_.hours_ahead / slot_hours)),
+                slot_hours,
+            )
+            rooms.append(
+                PlannedRoom(
+                    wish,
+                    self._coverage(room),
+                    costs,
+                    self._balance(room, wish)[1],
+                    room.priority,
+                    room.evenness,
+                )
+            )
+        known = self._known_openings(reading)
+        at_least, at_most = self._limits(reading)
+        sources = {}
+        for source in self._house.sources:
+            if source.kind is not SourceKind.THERMOSTAT:
+                state = self._sources[source.id]
+                sources[source.id] = PlannedSource(
+                    on_off=source.kind is SourceKind.ON_OFF,
+                    before=state.opening,
+                    hours=state.look.covered * (state.look.share or 0.0),
+                    fixed=known.get(source.id),
+                )
+        plan = make_plan(
+            rooms,
+            sources,
+            slot_hours,
             at_least,
             at_most,
+            settings.price_weight,
+            settings.switch_weight,
         )
-        for id_, opening in openings.items():
-            self._sources[id_].opening = opening
-        for room, _ in regulated:
-            self._rooms[room.id].heat = heat_from(self._coverage(room), openings)
-            for id_ in self._coverage(room):
-                self._move_valve(id_, room.deadband)
+        for id_, openings in plan.items():
+            self._take_over(id_, openings, known.get(id_))
+        for room, wish in regulated:
+            self._sum_up(room, wish, slot_hours)
 
-    def _move_valve(self, source: str, deadband: float) -> None:
-        """Move a valve to its opening when that is at least the deadband away."""
+    def _take_over(
+        self, source: str, openings: tuple[float, ...], known: float | None
+    ) -> None:
+        """Take over a source's plan. A valve waits until it moves its deadband."""
         state = self._sources[source]
-        target = round(state.opening, 2)
-        if abs(target - state.position) >= deadband - 1e-9:
-            state.position = target
+        state.plan = openings
+        now = known if known is not None else openings[0]
+        if known is None and self._kinds[source] is SourceKind.MODULATING:
+            now = round(now, 2)
+            deadband = max(room.deadband for room in self._rooms_of(source))
+            if abs(now - state.opening) < deadband - 1e-9:
+                now = state.opening
+        state.opening = now
 
-    def _choose(self, reading: Reading) -> None:
-        """Choose the relays that are on until the next step."""
-        settings = self._house.settings
-        known = self._known_openings(reading)
-        owed = {
-            source.id: self._sources[source.id].look.owed(
-                self._sources[source.id].opening, settings.step / 3600
-            )
-            for source in self._house.sources
-            if source.kind is SourceKind.ON_OFF and source.id not in known
-        }
-        chosen = choose_relays(
-            owed,
-            [self._coverage(room) for room, _ in self._regulated()],
-            [[s.id for s in self._relays(c.id)] for c in self._house.circuits],
-            settings.room_weight,
-            settings.circuit_weight,
+    def _sum_up(self, room: Room, wish: float, slot_hours: float) -> None:
+        """Work out what a room gets from the plan, and together with what it has had."""
+        coverage = self._coverage(room)
+        plans = {id_: self._sources[id_].plan for id_ in coverage}
+        slots = self._slots(room)
+        ahead = slots * slot_hours
+        state = self._rooms[room.id]
+        state.planned = heat_from(
+            coverage, {id_: sum(plan) / slots for id_, plan in plans.items()}
         )
-        for source in self._house.sources:
-            self._sources[source.id].chosen = chosen.get(source.id, False)
+        covered, balance = self._balance(room, wish)
+        surplus = balance + (state.planned - wish) * ahead
+        state.reached = clamp(wish + surplus / (covered + ahead))
 
     # --- the results
 
@@ -797,7 +840,7 @@ class HeatingControl:
         elif self._failures >= self._house.settings.failures_allowed:
             answer = 0.0, Reason.FAULT
         else:
-            answer = self._sources[source.id].position, Reason.AUTO
+            answer = self._sources[source.id].opening, Reason.AUTO
         value, reason = answer
         return (None if value is None else round(value, 2)), reason
 
@@ -818,7 +861,7 @@ class HeatingControl:
             return 0.0, Reason.FAULT
         if not self._included(self._rooms_of(source.id), reading):
             return 0.0, Reason.NOT_INCLUDED
-        return float(self._sources[source.id].chosen), Reason.AUTO
+        return self._sources[source.id].opening, Reason.AUTO
 
     def _thermostat(
         self, source: Source, reading: Reading, blocked: bool
@@ -851,14 +894,14 @@ class HeatingControl:
         state = self._sources[source.id]
         if source.kind is SourceKind.THERMOSTAT:
             value, reason = self._thermostat(source, reading, blocked)
-            return SourceResult(value, None, None, reason)
+            return SourceResult(value, reason)
         if source.kind is SourceKind.ON_OFF:
             value, reason = self._relay(source, reading, blocked)
-            return SourceResult(value, state.opening, state.look.share, reason)
+            return SourceResult(value, reason, state.look.share, state.plan)
         value, reason = self._valve(source, reading, blocked)
         if source.id in relief and reason in (Reason.AUTO, Reason.FAULT):
             value, reason = self._house.settings.relief_opening, Reason.RELIEF
-        return SourceResult(value, state.opening, None, reason)
+        return SourceResult(value, reason, state.look.share, state.plan)
 
     def _room_result(self, room: Room, reading: Reading, blocked: bool) -> RoomResult:
         """Return what the control thinks about a room."""
@@ -876,26 +919,19 @@ class HeatingControl:
             reason = Reason.FAULT
         else:
             reason = Reason.AUTO
-        given: dict[str, float] = {}
-        for id_ in self._coverage(room):
-            share = (
-                self._sources[id_].look.share
-                if self._kinds[id_] is SourceKind.ON_OFF
-                else reading.sources.get(id_, SourceReading()).position
-            )
-            if share is not None:
-                given[id_] = share
+        shares = {id_: self._sources[id_].look.share for id_ in self._coverage(room)}
+        given = {id_: share for id_, share in shares.items() if share is not None}
         known = {id_: share for id_, share in room.coverage.items() if id_ in given}
         return RoomResult(
             reason=reason,
             p_term=state.pi.p_term,
             i_term=state.pi.i_term,
             wish=state.wish,
-            ratio=state.ratio,
-            shifted=state.shifted,
-            account=state.account.balance,
-            heat=state.heat,
             delivered=heat_from(known, given) if known else None,
+            planned=state.planned,
+            reached=state.reached,
+            hours_back=self._balance(room, 0.0)[0],
+            hours_ahead=self._slots(room) * self._slot_hours,
         )
 
 
@@ -915,7 +951,7 @@ def main() -> None:
             "relay_1": SourceReading(on=False),
             "relay_2": SourceReading(on=False),
         },
-        prices=[2.0] * 32,
+        prices=[3.0] * 8 + [1.0] * 32,
     )
     control = HeatingControl(house)
 
@@ -923,7 +959,7 @@ def main() -> None:
 
     print(f"the kitchen wishes {result.rooms['kitchen'].wish:.0%}")
     for id_, source in result.sources.items():
-        print(f"{id_}: opening {source.opening:.0%}, on: {bool(source.value)}")
+        print(f"{id_}: {''.join('#' if opening else '.' for opening in source.plan)}")
 
 
 if __name__ == "__main__":

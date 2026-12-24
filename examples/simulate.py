@@ -3,7 +3,8 @@
 Change a number in `build_house` or in `main`, run ``python examples/simulate.py`` and compare
 the table. The house is simple physics: every room loses heat to the outside, and an open
 source warms it with a delay. It shows how the parts of the control work together, not what a
-real house will do.
+real house will do. The steps are half an hour long, twice the usual, so it is done within a
+minute.
 """
 
 import math
@@ -19,6 +20,7 @@ from heatingsystem import (
     Role,
     Room,
     RoomReading,
+    Settings,
     Source,
     SourceKind,
     SourceReading,
@@ -103,6 +105,7 @@ def build_house() -> tuple[House, dict[str, Physics], dict[str, float]]:
                 "bedroom", radiator, {"valve_1": 0.5, "valve_2": 0.5}, kp=0.75, ki=0.02
             ),
         ),
+        settings=Settings(step=1800.0),
     )
     physics = {
         "living": Physics(0.010, 0.55, 2.0, 21.5),
@@ -218,9 +221,7 @@ def simulate(
 def main() -> None:
     """Compare the house with and without the price."""
     house, physics, setpoints = build_house()
-    without = replace(
-        house, rooms=tuple(replace(room, price_strength=0.0) for room in house.rooms)
-    )
+    without = replace(house, settings=replace(house.settings, price_weight=0.0))
 
     scores = {
         "price on": simulate(house, physics, setpoints),
