@@ -80,10 +80,11 @@ changed keeps what it remembers.
    + price_weight * sum over rooms: cost * heat
    + min_open_weight * max(0, min_open - open)^2              taker relays
    + max_open_weight * max(0, open - max_open)^2              relays of one circuit
-   + switch_weight * relays that switch, and squared moves of the valves
+   + switch_weight * (2 * relays that close + squared moves of the valves)
    ```
 
    All of it is weighed together. The limits are pressures and no guarantee.
+   A relay's two switches are counted when it closes, so a cold room never waits for its heat.
 3. **Now.** The first quarter of the plan is carried out, and the whole plan is made anew at the
    next step. So `plan` says what will happen if nothing changes.
 

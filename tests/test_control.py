@@ -98,6 +98,7 @@ def test_the_result_tells_what_was_given_and_what_is_planned() -> None:
     assert (len(relay.plan), result.slot_hours) == (32, 0.25)
     assert relay.plan[0] == relay.value
     assert room.planned is not None
+    assert (room.hours_back, room.hours_ahead) == (2, 8)
     assert room.reached == pytest.approx((0.5 * 2 + room.planned * 8) / 10)
 
 

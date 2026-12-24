@@ -32,6 +32,15 @@ def test_the_plan_gives_what_is_missing_of_the_wish(had: float, planned: float) 
     assert set(plan["r"]) <= {0.0, 1.0}
 
 
+@pytest.mark.parametrize("wish", [0.6, 1.0])
+def test_a_cold_room_does_not_wait_when_every_hour_costs_the_same(wish: float) -> None:
+    room = PlannedRoom(wish, {"r": 1.0}, FLAT)
+
+    plan = make_plan([room], relays("r"), SLOT, price_weight=8.0, switch_weight=0.1)
+
+    assert plan["r"][:4] == (1.0,) * 4
+
+
 def test_heat_is_put_where_it_is_cheap() -> None:
     dear_first = [1.0] * 16 + [0.0] * 16
     room = PlannedRoom(0.5, {"r": 1.0}, dear_first)

@@ -17,8 +17,8 @@ A caller must change this:
 - `Settings` has `price_weight` for the whole house and `switch_weight`. `Room.price_strength`,
   `Room.comfort_band`, `Settings.room_weight` and `Settings.circuit_weight` are gone.
 - `TypeSettings` has `hours_back` for `window_hours`, and `payback_hours` is gone.
-- `RoomResult` has `planned` and `reached` for `ratio`, `shifted`, `account` and `heat`.
-  `delivered` is what valves gave in the hours back too, not only relays.
+- `RoomResult` has `planned`, `reached`, `hours_back` and `hours_ahead` for `ratio`, `shifted`,
+  `account` and `heat`. `delivered` is what valves gave in the hours back too, not only relays.
 - `SourceResult` has `plan` for `opening`, and `Result` has `slot_hours`.
 - `make_plan`, `heat_costs` and the classes for them replace `allocate`, `choose_relays`,
   `price_ratio` and `PriceAccount`.

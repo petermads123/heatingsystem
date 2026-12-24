@@ -163,6 +163,9 @@ class RoomResult:
         planned: The heat it gets in the hours ahead, or None when it is not regulated.
         reached: The heat of all those hours together, which the plan holds against the wish,
             or None when the room is not regulated.
+        hours_back: How many hours `delivered` holds. Fewer than its type looks back until
+            that much is remembered.
+        hours_ahead: How many hours `planned` holds.
     """
 
     reason: Reason
@@ -172,6 +175,8 @@ class RoomResult:
     delivered: float | None
     planned: float | None
     reached: float | None
+    hours_back: float
+    hours_ahead: float
 
 
 @dataclass(frozen=True, slots=True)
@@ -714,6 +719,11 @@ class HeatingControl:
         ]
         return at_least, at_most
 
+    def _slots(self, room: Room) -> int:
+        """Return how many slots ahead the room's sources are planned."""
+        plans = [len(self._sources[id_].plan) for id_ in self._coverage(room)]
+        return max(plans, default=0)
+
     def _balance(self, room: Room, wish: float) -> tuple[float, float]:
         """Return the hours looked back, and the full heat in them above the wish."""
         coverage = self._coverage(room)
@@ -795,7 +805,7 @@ class HeatingControl:
         """Work out what a room gets from the plan, and together with what it has had."""
         coverage = self._coverage(room)
         plans = {id_: self._sources[id_].plan for id_ in coverage}
-        slots = max(len(plan) for plan in plans.values())
+        slots = self._slots(room)
         ahead = slots * slot_hours
         state = self._rooms[room.id]
         state.planned = heat_from(
@@ -920,6 +930,8 @@ class HeatingControl:
             delivered=heat_from(known, given) if known else None,
             planned=state.planned,
             reached=state.reached,
+            hours_back=self._balance(room, 0.0)[0],
+            hours_ahead=self._slots(room) * self._slot_hours,
         )
 
 

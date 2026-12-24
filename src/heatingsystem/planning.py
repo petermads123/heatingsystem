@@ -8,7 +8,7 @@ The hours ahead are cut into slots. The plan is the opening of every source in e
     C + price_weight * sum over rooms: cost * heat
     D + weight * max(0, least - open)^2     for each group that should be open enough
     E + weight * max(0, open - most)^2      for each group that should not be too open
-    F + switch_weight * the relays that switch and the squared moves of the valves
+    F + switch_weight * (2 * the relays that close + the squared moves of the valves)
 
 ``heat`` is the average of the openings of the room's sources, weighted by their coverage.
 ``balance`` is the hours of full heat the room has had more than its wish, and ``lead`` the
@@ -17,9 +17,14 @@ before the plan starts to the end of each slot. So the relays of a room take tur
 a time can give the room what it needs, and overlap when it needs more. ``open`` is the sum of
 the openings in the group. All of it is weighed together, so nothing is a guarantee.
 
+A relay that opens closes again, so its two switches are counted when it closes. Were the
+opening to cost something too, a cold room would wait for its heat for no reason.
+
 A relay can only be on or off. The slots are therefore settled one at a time, the first one
 first: the best openings are found as if the relays could be partly open, and then the slot
 gets the relays on that cost the least when the slots after it make up for the difference.
+What they can make up is an estimate, but for the first slot, the one that is carried out, it
+is found exactly.
 """
 
 from collections.abc import Mapping, Sequence
@@ -281,8 +286,8 @@ class _Problem:
     ) -> Floats:
         """Return which relays are on in a slot, given the best openings.
 
-        The slots after it make up for the difference, as far as their openings are not
-        already 0 or 1.
+        The slots after it are taken to make up for the difference, as far as their openings
+        are not already 0 or 1.
 
         Args:
             x: The best openings.
@@ -316,7 +321,7 @@ class _Problem:
         def cost(on: Floats) -> float:
             away = on - x[chosen]
             total = float(slope @ away + away @ curve @ away / 2)
-            total += switch_weight * float(np.abs(on - before).sum())
+            total += _closing(before, on, switch_weight)
             for own, limit, weight in groups:
                 wrong = _excess(on[own].sum(), limit, weight)
                 total += abs(weight) * float(wrong * wrong)
@@ -341,6 +346,52 @@ class _Problem:
                 break
             on, best = tried[index], costs[index]
         return on
+
+    def improve(
+        self,
+        x: Floats,
+        free: Flags,
+        chosen: NDArray[np.intp],
+        before: Floats,
+        switch_weight: float,
+    ) -> Floats:
+        """Return the openings with better relays on in a slot, as long as there are any.
+
+        Every try finds the best openings after the slot, so it takes far longer than
+        `settle` and starts from what that found.
+
+        Args:
+            x: The openings, with the relays of the slot on or off.
+            free: Which openings after the slot may be changed.
+            chosen: Where the relays of the slot are in ``x``.
+            before: Whether each of them was on in the slot before, 0 or 1.
+            switch_weight: The cost of a relay that switches.
+
+        Returns:
+            The openings.
+        """
+
+        def cost(tried: Floats) -> float:
+            return self.value(tried) + _closing(before, tried[chosen], switch_weight)
+
+        x = self.solve(x, free)
+        best = cost(x)
+        while True:
+            others = []
+            for relay in chosen:
+                other = x.copy()
+                other[relay] = 1 - other[relay]
+                others.append(self.solve(other, free))
+            costs = [cost(other) for other in others]
+            index = int(np.argmin(costs))
+            if costs[index] >= best - _TOLERANCE:
+                return x
+            x, best = others[index], costs[index]
+
+
+def _closing(before: Floats, on: Floats, switch_weight: float) -> float:
+    """Return the cost of the relays that close: their two switches."""
+    return 2 * switch_weight * float(np.maximum(before - on, 0.0).sum())
 
 
 def _excess(opened: Floats | float, limit: float, weight: float) -> NDArray[np.float64]:
@@ -371,8 +422,8 @@ def make_plan(
         at_least: Groups that should have at least their limit open.
         at_most: Groups that should have at most their limit open.
         price_weight: How much the price counts.
-        switch_weight: The cost of a relay that switches, or of a valve that moves from one
-            end to the other in one slot.
+        switch_weight: The cost of a relay that switches, and what the moves of the valves
+            are weighed by.
 
     Returns:
         The opening in each slot by source id, as far ahead as the longest planned room of
@@ -425,6 +476,16 @@ def make_plan(
             table[chosen, slot] = problem.settle(
                 x, free.reshape(-1), slot, chosen, before[chosen], switch_weight
             )
+            free[chosen, slot] = False
+            if slot == 0:
+                x = problem.improve(
+                    table.reshape(-1),
+                    free.reshape(-1),
+                    chosen * slots,
+                    before[chosen],
+                    switch_weight,
+                )
+                table = x.reshape(problem.shape).copy()
         free[:, slot] = False
         before = table[:, slot]
     return {
