@@ -3,6 +3,13 @@
 One short entry per version, newest first: what changed and why. `/ship` adds it when a change
 raises the version.
 
+## 3.1.0 — 2026-12-24
+
+The plan gives every room the amount it wishes for, and the price and the other weights only decide
+when. Before, the amount was one weight among the others, so a room could be left short late in the
+plan, where being behind had little time to cost anything. It hit the radiators most, which are
+planned only 3 hours ahead. A caller changes nothing.
+
 ## 3.0.0 — 2026-12-24
 
 One plan for the hours ahead instead of an opening for now. The wish of a room now covers both the

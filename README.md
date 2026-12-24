@@ -71,8 +71,14 @@ changed keeps what it remembers.
    of 20 %, 8 hours back and 8 ahead, a room should get 3.2 hours of heat: if it has had 2, the
    plan gives it 1.2, and if it has had 4, none.
 
-   The hours ahead are cut into quarters, and one plan is made for all sources at once. It makes
-   this sum over the hours ahead as small as possible:
+   That amount is given, and nothing below changes it. A room only gets another one when its own
+   cannot be done, and then the nearest there is: when it misses more than there are hours for,
+   when rooms that share a source need different amounts and meet by priority, and because a relay
+   is on for whole quarters.
+
+   What is left to decide is when. The hours ahead are cut into quarters, and one plan is made for
+   all sources at once. It gives the rooms their amounts and makes this sum over the hours ahead
+   as small as possible:
 
    ```
    sum over rooms: priority * balance^2                       hours of heat above or below the wish
@@ -83,15 +89,15 @@ changed keeps what it remembers.
    + switch_weight * (2 * relays that close + squared moves of the valves)
    ```
 
-   All of it is weighed together. The limits are pressures and no guarantee.
+   All of the sum is weighed together. The limits are pressures and no guarantee.
    A relay's two switches are counted when it closes, so a cold room never waits for its heat.
 3. **Now.** The first quarter of the plan is carried out, and the whole plan is made anew at the
    next step. So `plan` says what will happen if nothing changes.
 
 The cost of heat in a quarter is what it costs more than in the cheapest one, compared with the
-average price. So the price moves heat to other hours, and never gives a room heat it does not ask
-for. Relays that share a room take turns when one at a time is enough, because that keeps the
-balance closest to zero.
+average price. So the price moves heat to other hours, and neither gives a room heat it does not
+ask for nor keeps any from it. Relays that share a room take turns when one at a time is enough,
+because that keeps the balance closest to zero.
 
 ## What holds between the steps
 
