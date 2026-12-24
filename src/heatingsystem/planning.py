@@ -1,7 +1,13 @@
 """Plans when every source is open in the hours ahead, for all rooms at once.
 
-The hours ahead are cut into slots. The plan is the opening of every source in every slot, from
-0 to 1, that makes this sum over the hours ahead as small as possible::
+What a room gets in the hours ahead is given: its wish for the whole period, less what it has
+had already. Only when that cannot be done does it get something else, the nearest there is:
+when it is missing more than there are hours for, when it has had too much, or when rooms that
+share a source need different amounts, and then they meet by priority.
+
+The plan decides when. The hours ahead are cut into slots, and the plan is the opening of every
+source in every slot, from 0 to 1, that gives the rooms their amounts and makes this sum over
+the hours ahead as small as possible::
 
     A   sum over rooms: priority * balance^2
     B + sum over rooms: priority * evenness * sum over its sources: lead^2
@@ -15,7 +21,7 @@ The hours ahead are cut into slots. The plan is the opening of every source in e
 hours a source has been open more than the average of the room's sources. Both are counted from
 before the plan starts to the end of each slot. So the relays of a room take turns while one at
 a time can give the room what it needs, and overlap when it needs more. ``open`` is the sum of
-the openings in the group. All of it is weighed together, so nothing is a guarantee.
+the openings in the group. The sum is weighed together, so nothing in it is a guarantee.
 
 A relay that opens closes again, so its two switches are counted when it closes. Were the
 opening to cost something too, a cold room would wait for its heat for no reason.
@@ -24,7 +30,8 @@ A relay can only be on or off. The slots are therefore settled one at a time, th
 first: the best openings are found as if the relays could be partly open, and then the slot
 gets the relays on that cost the least when the slots after it make up for the difference.
 What they can make up is an estimate, but for the first slot, the one that is carried out, it
-is found exactly.
+is found exactly. A relay is on for whole slots, so its rooms get their amounts to the nearest
+slot.
 """
 
 from collections.abc import Mapping, Sequence
@@ -34,6 +41,7 @@ from itertools import combinations
 import numpy as np
 from numpy.typing import NDArray
 from scipy.linalg import cho_factor, cho_solve
+from scipy.optimize import lsq_linear
 
 from heatingsystem._validation import between
 
@@ -46,6 +54,15 @@ _RIDGE = 2e-5
 _GLIDE = 20.0
 """How much more the squared move of a valve costs than a relay that switches, so a valve
 glides instead of following every small change in the wish."""
+
+_FIRMNESS = 20.0
+"""How hard `_Problem.fulfil` corrects a missing amount in each round. It changes how fast the
+amounts are met, not what the plan is."""
+
+_CLOSE = 0.005
+"""The hours of full heat an amount may be off when it counts as met."""
+
+_MOST_CORRECTIONS = 12
 
 _TOLERANCE = 1e-7
 _MOST_ROUNDS = 200
@@ -130,7 +147,8 @@ class _Problem:
     """The sum in the module's docstring, with the openings as one vector.
 
     The openings are ordered by source and then by slot. Everything but D and E is
-    ``x @ self.square @ x / 2 + self.slope @ x``.
+    ``x @ self.square @ x / 2 + self.slope @ x``. That holds the rooms to their amounts too:
+    every room has a pull towards its amount, which `fulfil` corrects until the amount is met.
     """
 
     def __init__(self, sources: int, slots: int, hours: float) -> None:
@@ -139,6 +157,9 @@ class _Problem:
         self._square = np.zeros((sources, sources, slots, slots))
         self._slope = np.zeros((sources, slots))
         self.groups: list[tuple[NDArray[np.intp], float, float]] = []
+        self._heats: list[Floats] = []
+        self._needs: list[float] = []
+        self._priorities: list[float] = []
         for source in range(sources):
             np.fill_diagonal(self._square[source, source], _RIDGE)
 
@@ -149,7 +170,7 @@ class _Problem:
         column: Mapping[str, int],
         price_weight: float,
     ) -> None:
-        """Add A, B and C for one room."""
+        """Add the amount of one room, and A, B and C."""
         count, hours = len(room.costs), self.hours
         total = sum(room.coverage.values())
         if total <= 0 or not count:
@@ -157,6 +178,11 @@ class _Problem:
         cover = np.zeros(self.shape[0])
         for id_, share in room.coverage.items():
             cover[column[id_]] = share / total
+        heat = np.zeros(self.shape)
+        heat[:, :count] = hours * cover[:, None]
+        self._heats.append(heat.reshape(-1))
+        self._needs.append(room.wish * count * hours - room.balance)
+        self._priorities.append(room.priority)
         until = np.tri(count)
         ends = hours * np.arange(1, count + 1)
         self._slope[:, :count] += price_weight * hours * np.outer(cover, room.costs)
@@ -203,8 +229,12 @@ class _Problem:
     def finish(self) -> None:
         """Turn what was added into one matrix and one vector."""
         size = self.shape[0] * self.shape[1]
+        self.heats = np.array(self._heats).reshape(-1, size)
         self.square = self._square.transpose(0, 2, 1, 3).reshape(size, size)
+        self.square += 2 * _FIRMNESS * self.heats.T @ self.heats
         self.slope = self._slope.reshape(size)
+        self._plain = self.slope
+        self._pull = np.zeros(len(self._needs))
 
     def value(self, x: Floats) -> float:
         """Return the sum for these openings, without F for the relays."""
@@ -242,6 +272,58 @@ class _Problem:
                 if slot != skip and own.size:
                     curve[np.ix_(own, own)] += 2 * abs(weight)
         return curve
+
+    def amounts(self, x: Floats, free: Flags) -> Floats:
+        """Return the hours of full heat each room is to get: the nearest it can to its need.
+
+        Args:
+            x: The openings.
+            free: Which of them may be changed. The others give what they give.
+
+        Returns:
+            One amount per room. Rooms that cannot all have theirs meet by priority.
+        """
+        given: Floats = self.heats @ np.where(free, 0.0, x)
+        # Slots of a source that give the same rooms heat are alike: only their number counts.
+        kinds, number = np.unique(self.heats[:, free], axis=1, return_counts=True)
+        if not number.size:
+            return given
+        root = np.sqrt(self._priorities)
+        found = lsq_linear(
+            root[:, None] * kinds,
+            root * (np.array(self._needs) - given),
+            (0.0, number.astype(np.float64)),
+            method="bvls",
+        )
+        amounts: Floats = given + kinds @ found.x
+        return amounts
+
+    def fulfil(self, x: Floats, free: Flags) -> Floats:
+        """Return the openings that give every room its amount and make the sum smallest.
+
+        This is the method of multipliers: the sum is solved, and the pull of every room that
+        is off its amount is corrected, until all of them have it.
+
+        Args:
+            x: The openings to start from.
+            free: Which of them may be changed.
+
+        Returns:
+            The openings.
+        """
+        if not self._needs:
+            return self.solve(x, free)
+        amounts = self.amounts(x, free)
+        for _ in range(_MOST_CORRECTIONS):
+            self.slope = self._plain + self.heats.T @ (
+                self._pull - 2 * _FIRMNESS * amounts
+            )
+            x = self.solve(x, free)
+            off = self.heats @ x - amounts
+            if np.abs(off).max() < _CLOSE:
+                break
+            self._pull = self._pull + 2 * _FIRMNESS * off
+        return x
 
     def solve(self, x: Floats, free: Flags) -> Floats:
         """Return the openings from 0 to 1 that make the sum smallest.
@@ -421,7 +503,7 @@ def make_plan(
         slot_hours: The length of a slot in hours.
         at_least: Groups that should have at least their limit open.
         at_most: Groups that should have at most their limit open.
-        price_weight: How much the price counts.
+        price_weight: How much the price counts for when the heat is given.
         switch_weight: The cost of a relay that switches, and what the moves of the valves
             are weighed by.
 
@@ -469,7 +551,7 @@ def make_plan(
     relays = [column[id_] for id_, item in sources.items() if item.on_off]
     before = np.array([source.before for source in sources.values()])
     for slot in range(slots):
-        x = problem.solve(table.reshape(-1), free.reshape(-1))
+        x = problem.fulfil(table.reshape(-1), free.reshape(-1))
         table = x.reshape(problem.shape).copy()
         chosen = np.array([row for row in relays if free[row, slot]], np.intp)
         if chosen.size:

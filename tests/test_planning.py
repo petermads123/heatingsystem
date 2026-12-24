@@ -53,6 +53,46 @@ def test_heat_is_put_where_it_is_cheap() -> None:
     assert hours(moved["r"][16:]) > 2.5
 
 
+@pytest.mark.parametrize("price_weight", [8.0, 50.0])
+@pytest.mark.parametrize("on_off", [True, False])
+def test_the_price_moves_heat_but_does_not_leave_it_out(
+    price_weight: float, on_off: bool
+) -> None:
+    dearer_and_dearer = [slot / 12 for slot in range(12)]
+    room = PlannedRoom(0.3, {"s": 1.0}, dearer_and_dearer, balance=0.1)
+
+    plan = make_plan(
+        [room], {"s": PlannedSource(on_off)}, SLOT, price_weight=price_weight
+    )
+
+    # 30 % of 3 hours, less the 0.1 it is ahead. A relay can only give whole slots.
+    assert hours(plan["s"]) == pytest.approx(0.8, abs=0.13)
+
+
+@pytest.mark.parametrize("price_weight", [8.0, 50.0])
+def test_the_price_decides_when_and_not_how_much(price_weight: float) -> None:
+    dearer_and_dearer = [slot / 12 for slot in range(12)]
+    rooms = [
+        PlannedRoom(0.3, {"valve": 1.0}, dearer_and_dearer, balance=0.1),
+        PlannedRoom(0.3, {"relay": 1.0}, dearer_and_dearer, balance=0.15),
+    ]
+    sources = relays("relay", valve=PlannedSource(on_off=False))
+
+    plan = make_plan(rooms, sources, SLOT, price_weight=price_weight)
+
+    # 30 % of 3 hours, less what each room is ahead.
+    assert hours(plan["valve"]) == pytest.approx(0.8, abs=0.01)
+    assert hours(plan["relay"]) == 0.75
+
+
+def test_a_room_that_misses_more_than_there_are_hours_for_gets_them_all() -> None:
+    room = PlannedRoom(0.8, {"r": 1.0}, [1.0, 0.0] * 6, balance=-1.0)
+
+    plan = make_plan([room], relays("r"), SLOT, price_weight=8.0)
+
+    assert set(plan["r"]) == {1.0}
+
+
 def test_a_room_that_wants_nothing_gets_nothing_however_cheap() -> None:
     room = PlannedRoom(0.0, {"r": 1.0}, FLAT)
 
@@ -98,8 +138,8 @@ def test_the_limits_press_relays_apart_and_together() -> None:
 
     free, pressed = open_counts(0.0), open_counts(1.0)
 
-    def outside(counts: list[float]) -> int:
-        return sum(not 1 <= count <= 4 for count in counts)
+    def outside(counts: list[float]) -> float:
+        return sum(max(1 - count, 0, count - 4) for count in counts)
 
     assert outside(pressed) < outside(free) / 2
 

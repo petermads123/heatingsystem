@@ -150,8 +150,8 @@ class Settings:
         step: The time between two steps of the control.
         hold_rate: The speed of the integral term while a room is held off its wish.
         hold_threshold: How far off its wish a room must be to count as held.
-        price_weight: How much the price counts in the plan, for all rooms together. 0 turns
-            it off.
+        price_weight: How much the price counts for when the plan gives the heat, for all
+            rooms together. It does not change how much they get. 0 turns it off.
         switch_weight: What it costs in the plan that a relay switches or a valve moves.
         min_open: How many taker relays should be open.
         min_open_per_circuit: Whether `min_open` holds in each taker circuit rather than for
